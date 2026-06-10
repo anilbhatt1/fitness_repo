@@ -1,0 +1,9 @@
+# Keep the build context (and image) lean. web/ is intentionally NOT ignored — it's the bundle.
+.venv/
+**/__pycache__/
+*.pyc
+*.sqlite
+*.db
+.pytest_cache/
+tests/
+scripts/

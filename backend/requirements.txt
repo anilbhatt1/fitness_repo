@@ -1,0 +1,8 @@
+sqlmodel>=0.0.22
+fastapi>=0.110
+uvicorn[standard]>=0.29
+langgraph>=0.2
+langgraph-checkpoint-sqlite>=2.0
+langgraph-checkpoint-postgres>=2.0
+psycopg[binary]>=3.2
+google-genai>=1.0

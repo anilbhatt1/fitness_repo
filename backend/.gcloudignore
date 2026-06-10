@@ -1,0 +1,20 @@
+# gcloud `--source` upload filter for `gcloud run deploy`.
+#
+# WHY THIS FILE EXISTS: without a .gcloudignore, gcloud derives the upload filter from .gitignore,
+# which ignores `web/` (the exported Expo bundle is a build artifact, not source). That dropped the
+# web UI from the source upload on every deploy → it was never in the image → the service served the
+# API but returned 404 at `/`. This file takes over so `web/` IS uploaded. (The image build still
+# honours .dockerignore separately.) DO NOT add `web/` here.
+.venv/
+**/__pycache__/
+*.pyc
+*.db
+*.sqlite
+*.sqlite3
+.pytest_cache/
+tests/
+scripts/
+.env
+.env.local
+.claude/
+=*
