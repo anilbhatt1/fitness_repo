@@ -144,7 +144,7 @@ def resolve_actions(actions: list, candidates: list) -> list:
         v = c["value_json"]
         out.append({
             "id": c["id"], "engine_result_id": c["id"], "label": v["label"],
-            "why": a.get("why", ""), "lever": v.get("lever"),
+            "why": a.get("why", ""), "tip": a.get("tip", ""), "lever": v.get("lever"),
             "shortfall_after": v["shortfall_kg"], "prob_success": v["prob_success"],
             "impact": v.get("extra_deficit") or v.get("extra_days"),
         })
@@ -158,7 +158,7 @@ def critic_node(state: dict) -> dict:
     candidates = state.get("candidates", [])
     actions = state.get("draft_actions", [])
     # Verify the card AND every advisor 'why' line: numbers grounded (incl. candidates) + tone.
-    why_text = " ".join(a.get("why", "") for a in actions)
+    why_text = " ".join((a.get("why", "") + " " + a.get("tip", "")) for a in actions)
     _, reasons = verify_card((state.get("draft_card") or "") + " " + why_text,
                              _grounding_with_candidates(er, candidates))
     has_short = er.get("shortfall", {}).get("value_json", {}).get("shortfall_kg", 0) > 0.05

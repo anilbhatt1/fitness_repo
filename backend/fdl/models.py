@@ -64,6 +64,18 @@ class Profile(SQLModel, table=True):
     valid_from: datetime = Field(default_factory=_now)
 
 
+class WeightLog(SQLModel, table=True):
+    """One daily weigh-in. Current weight is derived from the latest active row, not guessed."""
+    id: str = Field(default_factory=_uuid, primary_key=True)
+    user_id: str
+    date: date
+    weight_kg: Decimal = Field(sa_column=_dec())  # kg
+    provenance_id: str = Field(foreign_key="provenance.id")
+    version: int = 1
+    valid_from: datetime = Field(default_factory=_now)
+    superseded_by: Optional[str] = Field(default=None, foreign_key="weightlog.id")
+
+
 class Transaction(SQLModel, table=True):
     """One activity log entry — a meal (intake kcal) or a workout (burn kcal). `amount` is the
     energy in kcal, stored positive; `category` says whether it adds intake or burn. This is the

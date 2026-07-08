@@ -31,6 +31,18 @@ def _reset():
 
 def test_import_appends_batch_and_recomputes():
     _reset()
+
+
+def test_import_does_not_change_profile_goal_or_latest_weight():
+    _reset()
+    before = client.get("/profile-goal").json()
+    r = client.post("/import/csv", json={"csv_text": _GOOD_CSV, "confidence": 0.95})
+    assert r.status_code == 200
+    after = client.get("/profile-goal").json()
+    assert after["profile"] == before["profile"]
+    assert after["stored_goal"] == before["stored_goal"]
+    assert after["latest_weight"] == before["latest_weight"]
+    _reset()
     base = client.post("/goal/recalc", json={}).json()["shortfall"]["value_json"]["shortfall_kg"]
     assert base == 3.5
 
@@ -47,6 +59,39 @@ def test_import_appends_batch_and_recomputes():
 
 
 def test_import_creates_unknown_account_and_traces_provenance():
+    _reset()
+
+
+def test_activity_list_edit_and_delete_recomputes_active_rows_only():
+    _reset()
+    listed = client.get("/activity").json()
+    first = listed["activities"][0]
+    assert listed["activities"]
+    assert first["category"] in {"meal", "workout"}
+
+    edited = client.put(f"/activity/{first['id']}", json={
+        "date": first["date"],
+        "amount": 100,
+        "category": first["category"],
+        "account": first["account"]["name"],
+        "description": "Edited row for test",
+    })
+    assert edited.status_code == 200
+    new_id = edited.json()["activity"]["id"]
+    assert new_id != first["id"]
+    assert edited.json()["superseded"] == first["id"]
+
+    after_edit = client.get("/activity", params={"q": "Edited row"}).json()
+    assert len(after_edit["activities"]) == 1
+    assert after_edit["activities"][0]["description"] == "Edited row for test"
+
+    deleted = client.delete(f"/activity/{new_id}")
+    assert deleted.status_code == 200
+    after_delete = client.get("/activity", params={"q": "Edited row"}).json()
+    assert after_delete["activities"] == []
+
+    recalc = client.post("/goal/recalc", json={}).json()
+    assert recalc["shortfall"]["value_json"]["shortfall_kg"] >= 0
     _reset()
     csv = "date,amount,category,account\n2026-06-10,500,workout,Wearable\n"
     body = client.post("/import/csv", json={"csv_text": csv, "confidence": 0.9}).json()

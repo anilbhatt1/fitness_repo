@@ -17,6 +17,18 @@ def _why(c: dict) -> str:
     return "A grounded way to lift your odds."
 
 
+def _tip(c: dict) -> str:
+    """Practical behavior examples without inventing new kcal/km numbers."""
+    lever = c.get("lever")
+    if lever == "eat_less":
+        return "Try a lighter lunch and dinner, skip liquid calories, or swap a heavy snack for fruit or curd."
+    if lever == "move_more":
+        return "Pick an activity you can repeat: a brisk walk, swim, cycling session, or short jog."
+    if lever == "extend_date":
+        return "Keep the current routine steady and use weekly check-ins to avoid drifting backward."
+    return "Choose the version you can repeat most consistently this week."
+
+
 class MockCardModel:
     name = "mock"
 
@@ -39,5 +51,5 @@ class MockCardModel:
         cands = ctx.get("candidates") or []
         ranked = sorted(cands, key=lambda c: (c["shortfall_after"] > 0.05,
                                               -c["prob_success"], c["label"]))[:3]
-        actions = [{"id": c["id"], "why": _why(c)} for c in ranked]
+        actions = [{"id": c["id"], "why": _why(c), "tip": _tip(c)} for c in ranked]
         return {"card_text": self.narrate(ctx), "actions": actions}

@@ -16,8 +16,8 @@ from langchain_core.runnables import RunnableConfig
 from engine import build_candidates, build_fixes, compute_shortfall, run_monte_carlo, tdee
 from fdl.db import get_session
 from llm import get_model
-from repo import (goal_to_dict, load_dataset, load_profile, min_source_confidence,
-                  persist_results, result_to_dict)
+from repo import (annotate_weight_source, effective_goal_with_weight, goal_to_dict, load_dataset,
+                  load_profile, min_source_confidence, persist_results, result_to_dict)
 
 
 def _human_date(iso: str) -> str:
@@ -32,8 +32,10 @@ def load_node(state: dict, config: RunnableConfig) -> dict:
     override = state.get("confidence_override")
     with get_session() as s:
         txns, _, goal = load_dataset(s)
+        goal, weight_source = effective_goal_with_weight(s, goal)
         conf = override if override is not None else min_source_confidence(s, txns)
     return {"goal_id": goal.id, "goal": goal_to_dict(goal),
+            "current_weight_source": weight_source,
             "retries": 0, "engine_results": {}, "data_confidence": conf,
             "thread_id": config["configurable"]["thread_id"]}
 
@@ -41,7 +43,9 @@ def load_node(state: dict, config: RunnableConfig) -> dict:
 def analyze_node(state: dict) -> dict:
     with get_session() as s:
         txns, _, goal = load_dataset(s)
+        goal, weight_source = effective_goal_with_weight(s, goal)
         sf = compute_shortfall(txns, goal, _tdee(s, goal))
+        annotate_weight_source([sf], weight_source)
         persist_results(s, [sf])
         er = dict(state.get("engine_results", {}))
         er["shortfall"] = result_to_dict(sf)
@@ -51,10 +55,12 @@ def analyze_node(state: dict) -> dict:
 def project_node(state: dict) -> dict:
     with get_session() as s:
         txns, _, goal = load_dataset(s)
+        goal, weight_source = effective_goal_with_weight(s, goal)
         t = _tdee(s, goal)
         mc = run_monte_carlo(txns, goal, t)
         fixes = build_fixes(txns, goal, t)               # instant deterministic preview (Layer B)
         cands = build_candidates(txns, goal, t)          # the menu the LLM advisor ranks (Layer C)
+        annotate_weight_source([mc, *fixes, *cands], weight_source)
         persist_results(s, [mc, *fixes, *cands])
         er = dict(state.get("engine_results", {}))
         er["montecarlo"] = result_to_dict(mc)

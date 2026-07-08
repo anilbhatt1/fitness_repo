@@ -26,9 +26,11 @@ from sqlmodel import Session, select
 from engine import Levers, project, tdee
 from fdl.db import get_session, init_db
 from fdl.models import (Account, CardClaim, EngineResult, Goal, HILTask, Profile, Provenance,
-                        Transaction)
+                        Transaction, WeightLog)
 from graph import card_graph
-from repo import load_dataset, load_profile, persist_results, result_to_dict
+from repo import (annotate_weight_source, effective_goal_with_weight, latest_weight_log,
+                  load_dataset, load_profile, load_weight_logs, persist_results, profile_to_dict,
+                  result_to_dict, weight_log_to_dict)
 from seed.hero_scenario import USER_ID, seed
 
 
@@ -72,6 +74,32 @@ class ImportCsvRequest(BaseModel):
     confidence: float = 0.9     # < 0.85 trips the HIL data path on the next card
 
 
+class ProfileGoalRequest(BaseModel):
+    sex: str
+    age: int
+    height_cm: float
+    activity_level: str
+    label: str
+    target_weight: float
+    target_date: date
+    current_weight: Optional[float] = None
+
+
+class WeightRequest(BaseModel):
+    date: date
+    weight_kg: float
+    source_ref: Optional[str] = "manual-weight-checkin"
+    confidence: float = 1.0
+
+
+class ActivityUpdateRequest(BaseModel):
+    date: date
+    amount: float
+    category: str
+    account: str
+    description: str = ""
+
+
 # --- serializers (provenance-specific; shared ones live in repo) -------------
 
 def _ser_txn(t: Transaction, acc: Account | None) -> dict:
@@ -80,6 +108,13 @@ def _ser_txn(t: Transaction, acc: Account | None) -> dict:
         "category": t.category, "description": t.description,
         "account": None if acc is None else {"id": acc.id, "name": acc.name, "type": acc.type},
     }
+
+
+def _activity_row(t: Transaction, acc: Account | None, prov: Provenance | None) -> dict:
+    row = _ser_txn(t, acc)
+    row["provenance"] = None if prov is None else _ser_prov(prov)
+    row["version"] = t.version
+    return row
 
 
 def _ser_prov(p: Provenance) -> dict:
@@ -92,6 +127,47 @@ def _ser_prov(p: Provenance) -> dict:
 def _goal_dict(g: Goal) -> dict:
     return {"id": g.id, "label": g.label, "target_weight": float(g.target_weight),
             "target_date": g.target_date.isoformat(), "current_weight": float(g.current_weight)}
+
+
+def _validate_profile_goal(req: ProfileGoalRequest) -> None:
+    if req.sex.lower() not in {"male", "female"}:
+        raise HTTPException(400, "sex must be male or female")
+    if req.age < 13 or req.age > 100:
+        raise HTTPException(400, "age must be between 13 and 100")
+    if req.height_cm < 100 or req.height_cm > 250:
+        raise HTTPException(400, "height_cm must be between 100 and 250")
+    if req.activity_level not in {"sedentary", "light", "moderate", "very", "extra"}:
+        raise HTTPException(400, "activity_level must be sedentary, light, moderate, very, or extra")
+    if req.target_weight < 30 or req.target_weight > 250:
+        raise HTTPException(400, "target_weight must be between 30 and 250 kg")
+    if req.current_weight is not None and (req.current_weight < 30 or req.current_weight > 250):
+        raise HTTPException(400, "current_weight must be between 30 and 250 kg")
+
+
+def _validate_weight(req: WeightRequest) -> None:
+    if req.weight_kg < 30 or req.weight_kg > 250:
+        raise HTTPException(400, "weight_kg must be between 30 and 250")
+    if req.confidence < 0 or req.confidence > 1:
+        raise HTTPException(400, "confidence must be between 0 and 1")
+
+
+def _validate_activity(req: ActivityUpdateRequest) -> None:
+    if req.category not in {"meal", "workout"}:
+        raise HTTPException(400, "category must be meal or workout")
+    if req.amount < 0 or req.amount > 5000:
+        raise HTTPException(400, "amount must be between 0 and 5000 kcal")
+    if not req.account.strip():
+        raise HTTPException(400, "account is required")
+
+
+def _account_by_name(s: Session, name: str, prov_id: str) -> Account:
+    acc = s.exec(select(Account).where(Account.user_id == USER_ID, Account.name == name)).first()
+    if acc is not None:
+        return acc
+    acc = Account(user_id=USER_ID, name=name, type="log", provenance_id=prov_id)
+    s.add(acc)
+    s.flush()
+    return acc
 
 
 _CSV_REQUIRED = {"date", "amount", "category", "account"}
@@ -131,14 +207,17 @@ def recalc(req: RecalcRequest, s: Session = Depends(session_dep)):
     try:
         txns, _, goal = load_dataset(s)
         profile = load_profile(s)
+        goal, weight_source = effective_goal_with_weight(s, goal)
     except LookupError:
         raise HTTPException(404, "demo goal not found")
     t = tdee(profile, float(goal.current_weight))
     levers = Levers(delta_daily_deficit=Decimal(str(req.extra_deficit)),
                     delta_days=req.delta_days)
     out = project(txns, goal, t, levers)
+    all_results = [out["shortfall"], out["montecarlo"], *out["fixes"]]
+    annotate_weight_source(all_results, weight_source)
 
-    persist_results(s, [out["shortfall"], out["montecarlo"], *out["fixes"]])
+    persist_results(s, all_results)
 
     return {
         "goal": _goal_dict(goal),
@@ -147,6 +226,148 @@ def recalc(req: RecalcRequest, s: Session = Depends(session_dep)):
         "montecarlo": result_to_dict(out["montecarlo"]),
         "fixes": [result_to_dict(f) for f in out["fixes"]],
     }
+
+
+@app.get("/profile-goal")
+def profile_goal(s: Session = Depends(session_dep)):
+    try:
+        _, _, goal = load_dataset(s)
+        profile = load_profile(s)
+        effective_goal, weight_source = effective_goal_with_weight(s, goal)
+    except LookupError:
+        raise HTTPException(404, "demo profile/goal not found")
+    return {
+        "profile": profile_to_dict(profile),
+        "goal": _goal_dict(effective_goal),
+        "stored_goal": _goal_dict(goal),
+        "latest_weight": None if latest_weight_log(s) is None else weight_log_to_dict(latest_weight_log(s)),
+        "current_weight_source": weight_source,
+    }
+
+
+@app.post("/profile-goal")
+def update_profile_goal(req: ProfileGoalRequest, s: Session = Depends(session_dep)):
+    _validate_profile_goal(req)
+    try:
+        _, _, goal = load_dataset(s)
+        profile = load_profile(s)
+    except LookupError:
+        raise HTTPException(404, "demo profile/goal not found")
+
+    prov = Provenance(source_type="manual", source_ref="profile-goal-form", confidence=1.0)
+    s.add(prov)
+    s.flush()
+
+    profile.sex = req.sex.lower()
+    profile.age = req.age
+    profile.height_cm = req.height_cm
+    profile.activity_level = req.activity_level
+    profile.provenance_id = prov.id
+    profile.version += 1
+
+    goal.label = req.label
+    goal.target_weight = Decimal(str(req.target_weight))
+    goal.target_date = req.target_date
+    goal.provenance_id = prov.id
+    goal.version += 1
+
+    if req.current_weight is not None:
+        w = WeightLog(user_id=USER_ID, date=date.today(), weight_kg=Decimal(str(req.current_weight)),
+                      provenance_id=prov.id)
+        s.add(w)
+
+    s.add(profile)
+    s.add(goal)
+    s.commit()
+    return profile_goal(s)
+
+
+@app.get("/weight")
+def weight_list(s: Session = Depends(session_dep)):
+    return {"weights": [weight_log_to_dict(w) for w in load_weight_logs(s)]}
+
+
+@app.post("/weight")
+def weight_add(req: WeightRequest, s: Session = Depends(session_dep)):
+    _validate_weight(req)
+    prov = Provenance(source_type="manual", source_ref=req.source_ref, confidence=req.confidence)
+    s.add(prov)
+    s.flush()
+    w = WeightLog(user_id=USER_ID, date=req.date, weight_kg=Decimal(str(req.weight_kg)),
+                  provenance_id=prov.id)
+    s.add(w)
+    s.commit()
+    s.refresh(w)
+    return {"weight": weight_log_to_dict(w), "provenance": _ser_prov(prov)}
+
+
+@app.get("/activity")
+def activity_list(category: Optional[str] = None, account: Optional[str] = None,
+                  q: Optional[str] = None, s: Session = Depends(session_dep)):
+    accounts = {a.id: a for a in s.exec(select(Account).where(Account.user_id == USER_ID)).all()}
+    acc_ids = list(accounts)
+    stmt = select(Transaction).where(
+        Transaction.account_id.in_(acc_ids),
+        Transaction.superseded_by.is_(None),
+        Transaction.category.in_(["meal", "workout"]),
+    )
+    if category in {"meal", "workout"}:
+        stmt = stmt.where(Transaction.category == category)
+    rows = s.exec(stmt.order_by(Transaction.date.desc(), Transaction.valid_from.desc())).all()
+    if account:
+        rows = [r for r in rows if accounts.get(r.account_id) and accounts[r.account_id].name == account]
+    if q:
+        needle = q.lower()
+        rows = [r for r in rows if needle in (r.description or "").lower()]
+    provs = {p.id: p for p in s.exec(select(Provenance)).all()}
+    return {
+        "activities": [_activity_row(r, accounts.get(r.account_id), provs.get(r.provenance_id))
+                       for r in rows],
+        "accounts": sorted({a.name for a in accounts.values()}),
+    }
+
+
+@app.put("/activity/{txn_id}")
+def activity_update(txn_id: str, req: ActivityUpdateRequest, s: Session = Depends(session_dep)):
+    _validate_activity(req)
+    old = s.get(Transaction, txn_id)
+    if old is None or old.superseded_by is not None or old.category not in {"meal", "workout"}:
+        raise HTTPException(404, "activity row not found")
+
+    prov = Provenance(source_type="manual", source_ref="activity-edit", confidence=1.0)
+    s.add(prov)
+    s.flush()
+    acc = _account_by_name(s, req.account.strip(), prov.id)
+    new = Transaction(account_id=acc.id, date=req.date, amount=Decimal(str(req.amount)),
+                      category=req.category, description=req.description or req.category,
+                      provenance_id=prov.id, version=old.version + 1)
+    s.add(new)
+    s.flush()
+    old.superseded_by = new.id
+    s.add(old)
+    s.commit()
+    s.refresh(new)
+    return {"activity": _activity_row(new, acc, prov), "superseded": txn_id}
+
+
+@app.delete("/activity/{txn_id}")
+def activity_delete(txn_id: str, s: Session = Depends(session_dep)):
+    old = s.get(Transaction, txn_id)
+    if old is None or old.superseded_by is not None or old.category not in {"meal", "workout"}:
+        raise HTTPException(404, "activity row not found")
+
+    prov = Provenance(source_type="manual", source_ref="activity-delete", confidence=1.0)
+    s.add(prov)
+    s.flush()
+    tombstone = Transaction(account_id=old.account_id, date=old.date, amount=old.amount,
+                            category="deleted", description=f"Deleted: {old.description}",
+                            provenance_id=prov.id, version=old.version + 1)
+    s.add(tombstone)
+    s.flush()
+    old.superseded_by = tombstone.id
+    s.add(old)
+    s.commit()
+    return {"deleted": True, "id": txn_id}
 
 
 @app.post("/card/today")
@@ -236,6 +457,7 @@ def provenance(engine_result_id: str, s: Session = Depends(session_dep)):
         "engine_result": {"id": er.id, "kind": er.kind, "value_json": er.value_json,
                           "formula": er.formula, "engine_version": er.engine_version,
                           "seed": er.seed},
+        "current_weight_source": er.value_json.get("current_weight_source"),
         "sources": sources,
     }
 
@@ -290,7 +512,8 @@ def admin_reset(s: Session = Depends(session_dep)):
     """Demo-admin convenience: wipe all data and reseed the hero scenario. Distinct from the
     immutable correction model (which appends) — this is a hard reset for re-running the demo."""
     # Child → parent order so Postgres FK checks pass (SQLite tolerates either).
-    for model in (CardClaim, EngineResult, Transaction, HILTask, Goal, Profile, Account, Provenance):
+    for model in (CardClaim, EngineResult, Transaction, WeightLog, HILTask, Goal, Profile, Account,
+                  Provenance):
         s.execute(delete(model))
     s.commit()
     goal = seed(s)

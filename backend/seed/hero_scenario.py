@@ -19,7 +19,7 @@ from decimal import Decimal
 
 from sqlmodel import Session, select
 
-from fdl.models import Account, Goal, Profile, Provenance, Transaction
+from fdl.models import Account, Goal, Profile, Provenance, Transaction, WeightLog
 
 USER_ID = "demo-user"
 
@@ -38,6 +38,7 @@ class HeroRecords:
     provenance: Provenance
     accounts: list[Account]
     profile: Profile
+    weight_logs: list[WeightLog]
     transactions: list[Transaction]
     goal: Goal
 
@@ -49,6 +50,10 @@ def build_hero_records() -> HeroRecords:
 
     profile = Profile(user_id=USER_ID, sex="female", age=27, height_cm=168.0,
                       activity_level="sedentary", provenance_id=prov.id)
+    weight_logs = [
+        WeightLog(user_id=USER_ID, date=date(2026, 6, 5), weight_kg=_d(80),
+                  provenance_id=prov.id)
+    ]
 
     def day(d: date, dinner: int) -> list[Transaction]:
         def entry(kcal: int, category: str, desc: str) -> Transaction:
@@ -69,13 +74,23 @@ def build_hero_records() -> HeroRecords:
     goal = Goal(user_id=USER_ID, label="Reach 72 kg by the wedding", target_weight=_d(72),
                 target_date=date(2026, 12, 5), current_weight=_d(80), provenance_id=prov.id)
 
-    return HeroRecords(provenance=prov, accounts=[log], profile=profile, transactions=txns,
-                       goal=goal)
+    return HeroRecords(provenance=prov, accounts=[log], profile=profile, weight_logs=weight_logs,
+                       transactions=txns, goal=goal)
 
 
 def seed(session: Session) -> Goal:
     existing = session.exec(select(Goal).where(Goal.user_id == USER_ID)).first()
     if existing:
+        latest_weight = session.exec(select(WeightLog).where(WeightLog.user_id == USER_ID)).first()
+        if latest_weight is None:
+            prov = session.exec(select(Provenance).where(Provenance.id == existing.provenance_id)).first()
+            if prov is None:
+                prov = Provenance(source_type="seed", source_ref="hero_scenario", confidence=1.0)
+                session.add(prov)
+                session.flush()
+            session.add(WeightLog(user_id=USER_ID, date=date(2026, 6, 5),
+                                  weight_kg=existing.current_weight, provenance_id=prov.id))
+            session.commit()
         return existing
 
     rec = build_hero_records()
@@ -88,6 +103,9 @@ def seed(session: Session) -> Goal:
     for a in rec.accounts:
         session.add(a)
     session.add(rec.profile)
+    session.flush()
+    for w in rec.weight_logs:
+        session.add(w)
     session.flush()
     for t in rec.transactions:
         session.add(t)

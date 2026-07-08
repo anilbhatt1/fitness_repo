@@ -101,7 +101,7 @@ function GradientBtn({ label, onPress, disabled, colors = GRAD_BTN }) {
 }
 
 export default function App() {
-  const [screen, setScreen] = useState('dashboard'); // 'dashboard' | 'data'
+  const [screen, setScreen] = useState('dashboard'); // 'dashboard' | 'profile' | 'data'
   const [extra, setExtra] = useState(0);             // committed "eat less / move more" lever (drives the API)
   const [liveExtra, setLiveExtra] = useState(null);  // value while dragging (label + local estimate)
   const [data, setData] = useState(null);            // /goal/recalc response
@@ -217,6 +217,12 @@ export default function App() {
         <Text style={styles.h1}>{data.goal.label}</Text>
         <Text style={styles.sub}>
           {kg(data.goal.current_weight)} now · goal {kg(data.goal.target_weight)} by {fmtDate(data.goal.target_date)}
+        </Text>
+        <Text style={styles.sourceLine}>
+          Current weight source:{' '}
+          {data.shortfall.value_json.current_weight_source?.source === 'weight_log'
+            ? `daily check-in on ${data.shortfall.value_json.current_weight_source.date}`
+            : 'goal setup'}
         </Text>
 
         {/* Progress toward goal weight */}
@@ -387,6 +393,10 @@ export default function App() {
                    onPress={() => setScreen('dashboard')}>
           <Text style={[styles.navTabText, screen === 'dashboard' && styles.navTabTextActive]}>Dashboard</Text>
         </Pressable>
+        <Pressable style={[styles.navTab, screen === 'profile' && styles.navTabActive]}
+                   onPress={() => setScreen('profile')}>
+          <Text style={[styles.navTabText, screen === 'profile' && styles.navTabTextActive]}>Profile</Text>
+        </Pressable>
         <Pressable style={[styles.navTab, screen === 'data' && styles.navTabActive]}
                    onPress={() => setScreen('data')}>
           <Text style={[styles.navTabText, screen === 'data' && styles.navTabTextActive]}>Data</Text>
@@ -395,7 +405,9 @@ export default function App() {
 
       {screen === 'dashboard'
         ? dashboard
-        : <DataScreen API={API} onChanged={() => recalc(extra)} />}
+        : screen === 'profile'
+          ? <ProfileScreen API={API} onChanged={() => recalc(extra)} />
+          : <DataScreen API={API} onChanged={() => recalc(extra)} />}
 
       <ReceiptsModal title={receiptsTitle} receipts={receipts} onClose={() => setReceipts(null)} />
     </View>
@@ -451,12 +463,193 @@ const SAMPLE_CSV = `date,amount,category,account,description
 2026-06-16,650,workout,Activity Log,Spin class`;
 
 // §6.2 — demo-admin data screen: CSV import (versioned, provenance-tagged) + reset to hero.
+function todayIso() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function ProfileScreen({ API, onChanged }) {
+  const [form, setForm] = useState(null);
+  const [weightDate, setWeightDate] = useState(todayIso());
+  const [weightKg, setWeightKg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const [result, setResult] = useState(null);
+
+  function update(key, value) {
+    setForm((f) => ({ ...f, [key]: value }));
+  }
+
+  async function load() {
+    setErr(null);
+    try {
+      const res = await fetch(`${API}/profile-goal`);
+      const d = await res.json();
+      setForm({
+        sex: d.profile.sex,
+        age: String(d.profile.age),
+        height_cm: String(d.profile.height_cm),
+        activity_level: d.profile.activity_level,
+        label: d.goal.label,
+        target_weight: String(d.goal.target_weight),
+        target_date: d.goal.target_date,
+        current_weight: String(d.goal.current_weight),
+      });
+      setWeightKg(String(d.goal.current_weight));
+    } catch (e) {
+      setErr(`Can't reach the API at ${API}. Is the backend running?`);
+    }
+  }
+
+  async function saveProfileGoal() {
+    setBusy(true); setErr(null); setResult(null);
+    try {
+      const res = await fetch(`${API}/profile-goal`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...form,
+          age: Number(form.age),
+          height_cm: Number(form.height_cm),
+          target_weight: Number(form.target_weight),
+          current_weight: Number(form.current_weight),
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) setErr(d.detail || 'Save failed.');
+      else {
+        setResult('Profile and goal saved. Dashboard projection refreshed.');
+        onChanged && onChanged();
+        load();
+      }
+    } catch (e) {
+      setErr(`Can't reach the API at ${API}. Is the backend running?`);
+    } finally { setBusy(false); }
+  }
+
+  async function saveWeight() {
+    setBusy(true); setErr(null); setResult(null);
+    try {
+      const res = await fetch(`${API}/weight`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date: weightDate, weight_kg: Number(weightKg) }),
+      });
+      const d = await res.json();
+      if (!res.ok) setErr(d.detail || 'Weight check-in failed.');
+      else {
+        setResult(`Saved ${kg(d.weight.weight_kg)} for ${d.weight.date}. Dashboard projection refreshed.`);
+        update('current_weight', String(d.weight.weight_kg));
+        onChanged && onChanged();
+      }
+    } catch (e) {
+      setErr(`Can't reach the API at ${API}. Is the backend running?`);
+    } finally { setBusy(false); }
+  }
+
+  useEffect(() => { load(); }, []);
+
+  if (!form) {
+    return <Center>{err ? <Text style={styles.err}>{err}</Text> : <ActivityIndicator color={C.violet} />}</Center>;
+  }
+
+  return (
+    <ScrollView contentContainerStyle={styles.content}>
+      <Text style={styles.eyebrow}>SETUP</Text>
+      <Text style={styles.h1}>Profile</Text>
+      <Text style={styles.sub}>
+        These values feed the engine. The LLM can explain the result, but it does not choose these numbers.
+      </Text>
+
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Body and activity</Text>
+        <View style={styles.segmentRow}>
+          {['female', 'male'].map((s) => (
+            <Pressable key={s} style={[styles.segment, form.sex === s && styles.segmentOn]}
+                       onPress={() => update('sex', s)}>
+              <Text style={[styles.segmentText, form.sex === s && styles.segmentTextOn]}>{s}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <Field label="Age" value={form.age} onChangeText={(v) => update('age', v)} keyboardType="numeric" />
+        <Field label="Height (cm)" value={form.height_cm} onChangeText={(v) => update('height_cm', v)} keyboardType="numeric" />
+        <Text style={styles.fieldLabel}>Activity level</Text>
+        <View style={styles.segmentWrap}>
+          {['sedentary', 'light', 'moderate', 'very', 'extra'].map((a) => (
+            <Pressable key={a} style={[styles.segmentSmall, form.activity_level === a && styles.segmentOn]}
+                       onPress={() => update('activity_level', a)}>
+              <Text style={[styles.segmentText, form.activity_level === a && styles.segmentTextOn]}>{a}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Goal</Text>
+        <Field label="Goal label" value={form.label} onChangeText={(v) => update('label', v)} />
+        <Field label="Current weight (kg)" value={form.current_weight}
+               onChangeText={(v) => update('current_weight', v)} keyboardType="numeric" />
+        <Field label="Target weight (kg)" value={form.target_weight}
+               onChangeText={(v) => update('target_weight', v)} keyboardType="numeric" />
+        <Field label="Target date (YYYY-MM-DD)" value={form.target_date}
+               onChangeText={(v) => update('target_date', v)} autoCapitalize="none" />
+        <GradientBtn label={busy ? 'Saving...' : 'Save profile and goal'}
+                     onPress={saveProfileGoal} disabled={busy} />
+      </View>
+
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Daily weight check-in</Text>
+        <Text style={styles.sub}>
+          This creates a weight log. The latest check-in becomes the current weight used by the projection.
+        </Text>
+        <Field label="Date (YYYY-MM-DD)" value={weightDate} onChangeText={setWeightDate} autoCapitalize="none" />
+        <Field label="Weight (kg)" value={weightKg} onChangeText={setWeightKg} keyboardType="numeric" />
+        <GradientBtn label={busy ? 'Saving...' : 'Save daily weight'} onPress={saveWeight} disabled={busy} />
+      </View>
+
+      {err && <Text style={styles.err}>{err}</Text>}
+      {result && <Text style={styles.okMsg}>{result}</Text>}
+    </ScrollView>
+  );
+}
+
+function Field({ label, ...props }) {
+  return (
+    <View style={styles.field}>
+      <Text style={styles.fieldLabel}>{label}</Text>
+      <TextInput {...props} style={styles.fieldInput} placeholderTextColor={C.textLo} />
+    </View>
+  );
+}
+
 function DataScreen({ API, onChanged }) {
   const [csv, setCsv] = useState(SAMPLE_CSV);
   const [lowConf, setLowConf] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
   const [err, setErr] = useState(null);
+  const [rows, setRows] = useState([]);
+  const [accounts, setAccounts] = useState([]);
+  const [filter, setFilter] = useState({ category: 'all', account: 'all', q: '' });
+  const [editing, setEditing] = useState(null);
+
+  async function loadRows(nextFilter = filter) {
+    try {
+      const params = new URLSearchParams();
+      if (nextFilter.category !== 'all') params.set('category', nextFilter.category);
+      if (nextFilter.account !== 'all') params.set('account', nextFilter.account);
+      if (nextFilter.q.trim()) params.set('q', nextFilter.q.trim());
+      const suffix = params.toString() ? `?${params.toString()}` : '';
+      const d = await (await fetch(`${API}/activity${suffix}`)).json();
+      setRows(d.activities || []);
+      setAccounts(d.accounts || []);
+    } catch (e) {
+      setErr(`Can't load activity rows from ${API}. Is the backend running?`);
+    }
+  }
+
+  function applyFilter(next) {
+    const merged = { ...filter, ...next };
+    setFilter(merged);
+    loadRows(merged);
+  }
 
   async function doImport() {
     setBusy(true); setErr(null); setResult(null);
@@ -467,7 +660,7 @@ function DataScreen({ API, onChanged }) {
       });
       const d = await res.json();
       if (!res.ok) setErr(d.detail || 'Import failed.');
-      else { setResult(d); onChanged && onChanged(); }
+      else { setResult(d); await loadRows(); onChanged && onChanged(); }
     } catch (e) {
       setErr(`Can't reach the API at ${API}. Is the backend running?`);
     } finally { setBusy(false); }
@@ -478,17 +671,103 @@ function DataScreen({ API, onChanged }) {
     try {
       const d = await (await fetch(`${API}/admin/reset`, { method: 'POST' })).json();
       setResult({ reset: true, ...d });
+      await loadRows();
       onChanged && onChanged();
     } catch (e) {
       setErr(`Can't reach the API at ${API}. Is the backend running?`);
     } finally { setBusy(false); }
   }
 
+  async function saveEdit() {
+    setBusy(true); setErr(null); setResult(null);
+    try {
+      const res = await fetch(`${API}/activity/${editing.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          date: editing.date,
+          amount: Number(editing.amount),
+          category: editing.category,
+          account: editing.account.name,
+          description: editing.description,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) setErr(d.detail || 'Save failed.');
+      else {
+        setEditing(null);
+        setResult({ edited: true });
+        await loadRows();
+        onChanged && onChanged();
+      }
+    } catch (e) {
+      setErr(`Can't reach the API at ${API}. Is the backend running?`);
+    } finally { setBusy(false); }
+  }
+
+  async function deleteRow(id) {
+    setBusy(true); setErr(null); setResult(null);
+    try {
+      const res = await fetch(`${API}/activity/${id}`, { method: 'DELETE' });
+      const d = await res.json();
+      if (!res.ok) setErr(d.detail || 'Delete failed.');
+      else {
+        setResult({ deleted: true });
+        await loadRows();
+        onChanged && onChanged();
+      }
+    } catch (e) {
+      setErr(`Can't reach the API at ${API}. Is the backend running?`);
+    } finally { setBusy(false); }
+  }
+
+  useEffect(() => { loadRows(); }, []);
+
   return (
     <ScrollView contentContainerStyle={styles.content}>
-      <Text style={styles.eyebrow}>✦ DEMO ADMIN</Text>
-      <Text style={styles.h1}>Data</Text>
-      <Text style={styles.sub}>Import log entries or reset the scenario.</Text>
+      <Text style={styles.eyebrow}>DATA MANAGEMENT</Text>
+      <Text style={styles.h1}>Activity log</Text>
+      <Text style={styles.sub}>Import meals and workouts, review existing rows, and correct entries without losing history.</Text>
+
+      <View style={styles.card}>
+        <View style={styles.rowBetween}>
+          <Text style={styles.cardTitle}>Existing data</Text>
+          <Text style={styles.oddsHint}>{rows.length} rows</Text>
+        </View>
+        <View style={styles.segmentRow}>
+          {['all', 'meal', 'workout'].map((c) => (
+            <Pressable key={c} style={[styles.segment, filter.category === c && styles.segmentOn]}
+                       onPress={() => applyFilter({ category: c })}>
+              <Text style={[styles.segmentText, filter.category === c && styles.segmentTextOn]}>{c}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <Field label="Search description" value={filter.q}
+               onChangeText={(v) => applyFilter({ q: v })} autoCapitalize="none" />
+        <Text style={styles.fieldLabel}>Source</Text>
+        <View style={styles.segmentWrap}>
+          {['all', ...accounts].map((a) => (
+            <Pressable key={a} style={[styles.segmentSmall, filter.account === a && styles.segmentOn]}
+                       onPress={() => applyFilter({ account: a })}>
+              <Text style={[styles.segmentText, filter.account === a && styles.segmentTextOn]}>{a}</Text>
+            </Pressable>
+          ))}
+        </View>
+        {rows.slice(0, 20).map((r) => (
+          <View key={r.id} style={styles.dataRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.txnMain}>{r.date} · {r.category} · {kcal(r.amount)}</Text>
+              <Text style={styles.txnSub}>{r.description} · {r.account.name} · {r.provenance.source_type}</Text>
+            </View>
+            <Pressable style={styles.rowAction} onPress={() => setEditing(r)}>
+              <Text style={styles.rowActionText}>Edit</Text>
+            </Pressable>
+            <Pressable style={[styles.rowAction, styles.rowActionDanger]} onPress={() => deleteRow(r.id)} disabled={busy}>
+              <Text style={styles.rowActionText}>Delete</Text>
+            </Pressable>
+          </View>
+        ))}
+        {rows.length === 0 && <Text style={styles.note}>No rows match this filter.</Text>}
+      </View>
 
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Import CSV</Text>
@@ -509,21 +788,23 @@ function DataScreen({ API, onChanged }) {
       </View>
 
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Reset demo</Text>
-        <Text style={styles.sub}>Wipe all data and reseed the hero scenario (3.5 kg short by Dec 2026).</Text>
+        <Text style={styles.cardTitle}>Reset sample data</Text>
+        <Text style={styles.sub}>Restore the article's sample profile, goal, meals, workouts, and weight check-in.</Text>
         <Pressable style={[styles.btn, styles.btnReject]} onPress={doReset} disabled={busy}>
-          <Text style={styles.btnText}>Reset to hero scenario</Text>
+          <Text style={styles.btnText}>Reset sample data</Text>
         </Pressable>
       </View>
 
       {err && <Text style={styles.err}>{err}</Text>}
       {result && !result.reset && (
         <View style={[styles.card, styles.cardOk]}>
-          <Text style={styles.cardTitle}>Imported {result.imported} log entr{result.imported === 1 ? 'y' : 'ies'}</Text>
+          <Text style={styles.cardTitle}>
+            {result.edited ? 'Row updated' : result.deleted ? 'Row deleted' : `Imported ${result.imported} log entr${result.imported === 1 ? 'y' : 'ies'}`}
+          </Text>
           {result.accounts_created?.length > 0 && (
             <Text style={styles.sub}>New sources: {result.accounts_created.join(', ')}</Text>
           )}
-          <Text style={styles.note}>{result.note}</Text>
+          {!!result.note && <Text style={styles.note}>{result.note}</Text>}
         </View>
       )}
       {result?.reset && (
@@ -532,6 +813,38 @@ function DataScreen({ API, onChanged }) {
           <Text style={styles.sub}>Back to “{result.goal.label}”. Open Dashboard to see it.</Text>
         </View>
       )}
+      <Modal visible={!!editing} animationType="slide" transparent onRequestClose={() => setEditing(null)}>
+        <View style={styles.modalWrap}>
+          <View style={styles.modal}>
+            <View style={styles.modalHead}>
+              <Text style={styles.h2}>Edit activity</Text>
+              <Pressable onPress={() => setEditing(null)}><Text style={styles.close}>x</Text></Pressable>
+            </View>
+            {editing && (
+              <ScrollView>
+                <Field label="Date (YYYY-MM-DD)" value={editing.date}
+                       onChangeText={(v) => setEditing({ ...editing, date: v })} autoCapitalize="none" />
+                <Field label="Amount (kcal)" value={String(editing.amount)}
+                       onChangeText={(v) => setEditing({ ...editing, amount: v })} keyboardType="numeric" />
+                <Text style={styles.fieldLabel}>Category</Text>
+                <View style={styles.segmentRow}>
+                  {["meal", "workout"].map((c) => (
+                    <Pressable key={c} style={[styles.segment, editing.category === c && styles.segmentOn]}
+                               onPress={() => setEditing({ ...editing, category: c })}>
+                      <Text style={[styles.segmentText, editing.category === c && styles.segmentTextOn]}>{c}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <Field label="Source" value={editing.account.name}
+                       onChangeText={(v) => setEditing({ ...editing, account: { ...editing.account, name: v } })} />
+                <Field label="Description" value={editing.description}
+                       onChangeText={(v) => setEditing({ ...editing, description: v })} />
+                <GradientBtn label={busy ? "Saving..." : "Save correction"} onPress={saveEdit} disabled={busy} />
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -550,6 +863,7 @@ function AdviceList({ actions, head, onOpen }) {
           <View style={{ flex: 1 }}>
             <Text style={styles.adviceLabel}>{a.label}</Text>
             {!!a.why && <Text style={styles.adviceWhy}>{a.why}</Text>}
+            {!!a.tip && <Text style={styles.adviceTip}>Try: {a.tip}</Text>}
           </View>
           {typeof a.prob_success === 'number' && (
             <Text style={[styles.fixOdds, { color: oddsColor(a.prob_success) }]}>{pct(a.prob_success)}</Text>
@@ -583,6 +897,7 @@ const styles = StyleSheet.create({
   h1: { fontFamily: F.bold, fontSize: 28, color: C.textHi, letterSpacing: -0.5 },
   h2: { fontFamily: F.bold, fontSize: 18, color: C.textHi, marginTop: 22, marginBottom: 8 },
   sub: { fontSize: 13, color: C.textMid, marginTop: 3, lineHeight: 19 },
+  sourceLine: { fontSize: 12, color: C.cyan, marginTop: 6, lineHeight: 17 },
   sectionSub: { fontSize: 12, color: C.textLo, marginTop: -2, marginBottom: 4, lineHeight: 17 },
 
   progressWrap: { height: 10, borderRadius: 6, backgroundColor: C.cardEdge, marginTop: 14, overflow: 'hidden' },
@@ -602,6 +917,27 @@ const styles = StyleSheet.create({
   cardOk: { borderColor: C.green },
   cardTitle: { fontFamily: F.semi, fontSize: 16, color: C.textHi },
   note: { fontSize: 12, color: C.textMid, marginTop: 10, lineHeight: 17 },
+  okMsg: { color: C.green, fontSize: 13, textAlign: 'center', marginTop: 12, lineHeight: 18 },
+
+  field: { marginTop: 12 },
+  fieldLabel: { fontFamily: F.semi, color: C.textMid, fontSize: 12, marginTop: 12, marginBottom: 6 },
+  fieldInput: {
+    borderWidth: 1, borderColor: C.cardEdge, borderRadius: 10, paddingHorizontal: 12,
+    paddingVertical: 11, color: C.textHi, backgroundColor: '#0b0e22', fontSize: 14,
+  },
+  segmentRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  segmentWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  segment: {
+    flex: 1, borderWidth: 1, borderColor: C.cardEdge, borderRadius: 10,
+    paddingVertical: 11, alignItems: 'center', backgroundColor: '#0b0e22',
+  },
+  segmentSmall: {
+    borderWidth: 1, borderColor: C.cardEdge, borderRadius: 10,
+    paddingVertical: 9, paddingHorizontal: 11, backgroundColor: '#0b0e22',
+  },
+  segmentOn: { backgroundColor: C.violet, borderColor: C.violet },
+  segmentText: { fontFamily: F.semi, color: C.textMid, fontSize: 13 },
+  segmentTextOn: { color: '#fff' },
 
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   leverPill: {
@@ -681,6 +1017,7 @@ const styles = StyleSheet.create({
             borderRadius: 12, borderWidth: 1, borderColor: C.cardEdge, padding: 12, marginTop: 8 },
   adviceLabel: { fontFamily: F.semi, fontSize: 14, color: C.textHi },
   adviceWhy: { fontSize: 12, color: C.textMid, marginTop: 2, lineHeight: 17 },
+  adviceTip: { fontSize: 12, color: C.cyan, marginTop: 6, lineHeight: 17 },
   badge: { fontFamily: F.semi, fontSize: 12, color: C.green, marginTop: 12 },
 
   csvInput: {
@@ -688,4 +1025,14 @@ const styles = StyleSheet.create({
     fontFamily: 'monospace', fontSize: 12, minHeight: 120, textAlignVertical: 'top',
     color: C.textHi, backgroundColor: '#0b0e22',
   },
+  dataRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 8, borderTopWidth: 1,
+    borderTopColor: C.cardEdge, paddingVertical: 10, marginTop: 4,
+  },
+  rowAction: {
+    borderWidth: 1, borderColor: C.cardEdge, borderRadius: 8,
+    paddingHorizontal: 10, paddingVertical: 7, backgroundColor: '#0b0e22',
+  },
+  rowActionDanger: { borderColor: C.rose },
+  rowActionText: { fontFamily: F.semi, color: C.textHi, fontSize: 12 },
 });

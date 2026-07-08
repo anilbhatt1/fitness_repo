@@ -12,7 +12,7 @@ from sqlmodel import select
 from engine import compute_shortfall, tdee
 from fdl.db import get_session, init_db
 from fdl.models import Account, Transaction
-from repo import load_profile
+from repo import latest_weight_log, load_profile
 from seed.hero_scenario import USER_ID, seed
 
 
@@ -21,6 +21,7 @@ def main() -> None:
     with get_session() as s:
         goal = seed(s)
         profile = load_profile(s)
+        weight = latest_weight_log(s)
 
         accounts = {a.id: a for a in s.exec(select(Account).where(Account.user_id == USER_ID)).all()}
         txns = s.exec(select(Transaction)).all()
@@ -28,8 +29,10 @@ def main() -> None:
 
         print(f"\nPROFILE: {profile.sex}, {profile.age}y, {profile.height_cm:.0f} cm, "
               f"{profile.activity_level}  ->  TDEE = {t:,.0f} kcal/day")
-        print(f"GOAL: {goal.label} — {float(goal.current_weight):.1f} kg now, target "
+        print(f"GOAL: {goal.label} - {float(goal.current_weight):.1f} kg now, target "
               f"{float(goal.target_weight):.1f} kg by {goal.target_date:%b %Y}\n")
+        if weight is not None:
+            print(f"WEIGHT CHECK-IN: {weight.date} -> {float(weight.weight_kg):.1f} kg\n")
         print(f"{len(txns)} log entries across {len(accounts)} source(s):")
         for entry in sorted(txns, key=lambda x: (x.date, x.category)):
             print(f"  {entry.date}  {entry.category:8s} {float(entry.amount):>7,.0f} kcal  "

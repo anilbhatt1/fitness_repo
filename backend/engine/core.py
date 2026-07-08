@@ -165,7 +165,8 @@ def run_monte_carlo(txns: list[Transaction], goal: Goal, tdee_kcal: float,
             "runs": MC_RUNS, "daily_deficit_mean": _kcal(eff_mean),
             "daily_deficit_stdev": _kcal(stdev), "days_left": days_left,
         },
-        formula=f"{MC_RUNS} seeded runs of Normal(deficit_mean*days, deficit_stdev*sqrt(days)) / 7700; "
+        formula=f"{MC_RUNS} seeded runs; each run draws one sustained daily deficit from "
+                "Normal(deficit_mean, deficit_stdev), projects it across days_left, then reports "
                 "percentiles of projected_weight + P(projected <= target_weight)",
         source_txn_ids=src,
         engine_version=ENGINE_VERSION,

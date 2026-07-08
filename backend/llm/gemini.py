@@ -20,8 +20,8 @@ from __future__ import annotations
 import os
 
 DEFAULT_MODEL = "gemini-2.5-flash"
-DEFAULT_PROJECT = ""               # set GCP_PROJECT in the environment for the vertex backend
-DEFAULT_LOCATION = "asia-south1"   # Gemini 2.5 Flash is available here
+DEFAULT_PROJECT = "fitness-buddy-demo"
+DEFAULT_LOCATION = "asia-south1"  # Gemini 2.5 Flash is available here
 
 _SYSTEM = (
     "You write the daily 'Momentum' card for a Gen-Z fitness app — a short, warm, screenshot-worthy "
@@ -88,8 +88,10 @@ _ADVISE_SYSTEM = (
     "sentences, grounded ONLY in the ALLOWED figures (never invent, recompute, or re-round any "
     "weight, calorie, or percentage). Then SELECT and RANK the 3 best moves for THIS user from MENU — "
     "pick the ones that actually fit (a move that only partly closes the gap can still be worth "
-    "ranking, with honest framing). Refer to each by its exact id. Give each a one-line `why` that "
-    "coaches the user — NO new numbers in the why (the move's label already carries its figures)."
+    "ranking, with honest framing). Refer to each by its exact id. Give each a one-line `why` and "
+    "one practical `tip`. Tips can suggest behaviors such as lighter meals, walking, swimming, "
+    "cycling, or meal prep, but must not introduce new kg, kcal, distance, duration, or percentage "
+    "numbers unless they are already in ALLOWED or MENU."
 )
 
 
@@ -127,8 +129,9 @@ def _build_advise_prompt(ctx: dict) -> str:
         for c in menu
     ) or "  (none)"
     task = ('Write card_text grounded ONLY in ALLOWED, then choose and RANK the 3 best moves from '
-            'MENU for this user (refer to each by its exact id; one-line coaching "why", no new '
-            'numbers). Return JSON: {"card_text": "...", "actions": [{"id": "<menu id>", "why": "..."}]}.')
+            'MENU for this user. Refer to each by its exact id. For each action, write one-line '
+            '"why" and one practical "tip"; do not add new numbers in either field. Return JSON: '
+            '{"card_text": "...", "actions": [{"id": "<menu id>", "why": "...", "tip": "..."}]}.')
     lines = ["ALLOWED:", allowed, "", "MENU (pick & rank the best 3 by id):", menu_lines, "",
              f"TASK: {task}"]
     feedback = ctx.get("critic_feedback")
@@ -207,6 +210,7 @@ class GeminiCardModel:
             data = json.loads(raw)
         except (ValueError, TypeError):
             data = {"card_text": raw, "actions": []}  # critic will catch a malformed/empty draft
-        actions = [{"id": a.get("id"), "why": (a.get("why") or "").strip()}
+        actions = [{"id": a.get("id"), "why": (a.get("why") or "").strip(),
+                    "tip": (a.get("tip") or "").strip()}
                    for a in (data.get("actions") or []) if a.get("id")][:3]
         return {"card_text": (data.get("card_text") or "").strip(), "actions": actions}

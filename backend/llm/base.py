@@ -19,7 +19,7 @@ class CardModel(Protocol):
 
     def advise(self, ctx: dict) -> dict:
         """Layer C: write the card AND rank/coach the top 3 from the grounded candidate menu.
-        Returns {"card_text": str, "actions": [{"id": candidate_id, "why": str}, ...]}. The model
+        Returns {"card_text": str, "actions": [{"id": candidate_id, "why": str, "tip": str}, ...]}. The model
         only SELECTS from `ctx["candidates"]` and explains — it never invents a number or a lever."""
         ...
 
